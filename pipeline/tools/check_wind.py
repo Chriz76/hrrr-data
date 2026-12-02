@@ -50,6 +50,7 @@ from process import (  # noqa: E402
     PRED_SCALE,
     PRED_VALID_MAX,
     read_wind_uv,
+    rotate_to_true_north,
 )
 
 DEFAULT_POINTS = (
@@ -235,6 +236,17 @@ def main() -> int:
             print(f"{lat:7.2f} {lon:8.2f} | ausserhalb des Modellgitters")
             continue
         s_u, s_v = float(u_src[row_src, col_src]), float(v_src[row_src, col_src])
+        if layout == "u/v" and processor_cls.north_rotation is not None:
+            # HRRR-u/v sind grid-relativ -> fuer den Vergleich genauso drehen
+            # wie die Pipeline (Winkel haengt an der Laenge der Gitterzelle).
+            _, cell_lon = processor_cls._inverse(
+                processor_cls.origin_x + col_src * processor_cls.dx,
+                processor_cls.origin_y + row_src * processor_cls.dy,
+            )
+            s_u, s_v = rotate_to_true_north(
+                s_u, s_v, processor_cls.north_rotation, cell_lon
+            )
+            s_u, s_v = float(s_u), float(s_v)
         if not tile_path.is_file():
             print(f"{lat:7.2f} {lon:8.2f} | Quelle {s_u:6.2f}/{s_v:6.2f} | "
                   f"keine Kachel {zoom}/{tx}/{ty}")

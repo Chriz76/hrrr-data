@@ -30,9 +30,12 @@ env:
   # Fest aus dem Access-Tab der Zone (Frankfurt, DE).
   BUNNY_ENDPOINT: https://storage.bunnycdn.com
   BUNNY_STORAGE_ZONE: gdsfgfsdgsfd
-  # Datenquelle: RRFS (Nachfolger von HRRR), ~2,5 h nach Run-Start vollstaendig.
-  # process.py erkennt das Windfeld-Format (u/v oder Betrag/Richtung) selbst.
-  MODEL: ncep_rrfs_conus_15min
+  # Datenquelle: HRRR (15-min, 18 h), ~1,5 h nach Run-Start vollstaendig.
+  # Achtung: Open-Meteo hat HRRR zum Ende November 2026 abgekuendigt - laeuft
+  # nur, solange S3 noch Dateien liefert (Stand 02.12.2026: ja).
+  # HRRR-u/v sind grid-relativ; process.py dreht sie auf True North und erkennt
+  # das Windfeld-Format (u/v oder Betrag/Richtung) selbst.
+  MODEL: ncep_hrrr_conus_15min
   OUTPUT_DIR: ./t  # Deploy-Ordner der Pipeline
   # Parallelitaet (48 PUTs / 24 DELETEs) und das Rollback-Fenster (KEEP_RUNS=1)
   # stehen als Defaults in pipeline/src/upload_bunny.py.

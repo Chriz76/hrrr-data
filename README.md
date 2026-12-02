@@ -3,19 +3,24 @@
 Pipeline, die 10-m-Wind (Open-Meteo `.om`-Dateien) in vor-komprimierte
 Web-Mercator-Kacheln umrechnet und nach Bunny Storage hochlaedt.
 
-Das Modell ist per `MODEL` waehlbar. **Aktiv ist RRFS** - Open-Meteo schaltet
-HRRR Ende November 2026 ab:
+Das Modell ist per `MODEL` waehlbar. **Aktiv ist wieder HRRR**: Open-Meteo
+hatte HRRR zum Ende November 2026 abgekuendigt, liefert die 15-Minuten-Daten
+aber weiterhin (geprueft 02.12.2026). RRFS bleibt die Rueckfallebene:
 
 | `MODEL` | Rolle | Horizont |
 |---|---|---|
-| `ncep_rrfs_conus_15min` (**aktiv**, gesetzt in `sync.yml`) | Nachfolger, gleiches CONUS-Gitter | +18 h (erste Datei +0:15, **kein** +0:00) |
-| `ncep_hrrr_conus_15min` (Default im Code) | Vorgaenger, nur noch Rueckfallebene | +18 h |
+| `ncep_hrrr_conus_15min` (**aktiv**, gesetzt in `sync.yml`) | 15-min, gleiches CONUS-Gitter | +18 h (inkl. +0:00) |
+| `ncep_rrfs_conus_15min` | Nachfolger, Rueckfallebene (`sync-rrfs.yml`) | +18 h (erste Datei +0:15, **kein** +0:00) |
 | `knmi_harmonie_arome_europe` | KNMI HARMONIE Europe, 5,5 km, stuendlich | bis +60 h verfuegbar; `sync-knmi.yml` liest +0...+28 h |
 | `ncep_nbm_conus` | NBM CONUS, 2,54 km, stuendlich | stuendlich bis +36 h, dann 3-stuendlich bis ~+260 h; `sync-nbm.yml` liest +0...+30 h |
 
 Welches Windfeld in der `.om` steckt (u/v oder Betrag/Richtung), erkennt
-`process.py` selbst - es gibt keinen weiteren Modellschalter. Ein Wechsel
-zurueck auf HRRR ist damit eine Env-Variable.
+`process.py` selbst - es gibt keinen weiteren Modellschalter. RRFS/NBM/KNMI
+liefern `wind_speed_10m`/`wind_direction_10m` (bereits True North); HRRR
+liefert **grid-relative u/v** (`uvRelativeToGrid=1`). Diese Drehung
+(`a = sin(38.5°) * (lon + 97.5)`, bis ca. +-23° am Gitterrand) macht
+`rotate_to_true_north()` in `process.py`, gesteuert ueber das Klassenattribut
+`north_rotation` (nur `HrrrWindProcessor` gesetzt).
 
 KNMI-Besonderheiten (in `process.py` als `KnmiWindProcessor` gekapselt):
 
@@ -50,9 +55,9 @@ Payload-Layout (24 B Geo-Header, int16-Delta, Sentinel, Skala) ist identisch,
 damit braucht der Client nur eine einzige ID in `SUPPORTED_FORMAT_IDS`.
 Die Modellunterscheidung passiert ausschliesslich ueber die Pull Zone.
 
-Die Frische unterscheidet sich deutlich: RRFS ist ~2,5 h nach Run-Start
-vollstaendig, HRRR war es nach ~1,5 h. Der Trigger (Cloudflare Worker) sucht
-deshalb ein 6-h-Fenster ab, nicht mehr nur 6 Stunden ab der vollen Stunde.
+Die Frische unterscheidet sich: HRRR ist ~1,5 h nach Run-Start vollstaendig,
+RRFS erst nach ~2,5 h. Der Trigger (Cloudflare Worker) sucht deshalb ein
+6-h-Fenster ab.
 
 ## Ablauf
 
@@ -139,16 +144,15 @@ komplette Run oben ist (atomarer Switch). Danach werden aeltere Runs geloescht
 ## Zone und Workflows
 
 Es gibt **eine** produktive Storage-Zone (`gdsfgfsdgsfd`, Pull Zone
-`hrrr.b-cdn.net`). `sync.yml` schreibt dorthin und liefert seit der
-Umschaltung RRFS-Daten - der Zonen- und Hostname ist damit historisch, der
-Client musste dafuer nicht angefasst werden.
+`hrrr.b-cdn.net`). `sync.yml` schreibt dorthin; der Zonen- und Hostname ist
+historisch und passt weiterhin, weil dort wieder HRRR-Daten liegen.
 
 | Workflow | Modell | Zone | Secret | Status |
 |---|---|---|---|---|
-| `sync.yml` | `ncep_rrfs_conus_15min` | `gdsfgfsdgsfd` | `BUNNY_STORAGE_PASSWORD` | **Produktion** |
+| `sync.yml` | `ncep_hrrr_conus_15min` | `gdsfgfsdgsfd` | `BUNNY_STORAGE_PASSWORD` | **Produktion** |
 | `sync-knmi.yml` | `knmi_harmonie_arome_europe` | `rrfs` (Test) | `BUNNY_STORAGE_PASSWORD_RRFS` | manuell, Testbetrieb |
 | `sync-nbm.yml` | `ncep_nbm_conus` | `rrfs` (Test) | `BUNNY_STORAGE_PASSWORD_RRFS` | manuell, Testbetrieb |
-| `sync-rrfs.yml` | `ncep_rrfs_conus_15min` | `rrfs` | `BUNNY_STORAGE_PASSWORD_RRFS` | Auslauf, nach dem Cutover loeschen |
+| `sync-rrfs.yml` | `ncep_rrfs_conus_15min` | `rrfs` | `BUNNY_STORAGE_PASSWORD_RRFS` | Staging/Rueckfallebene |
 
 `sync-knmi.yml` wird **manuell** per `workflow_dispatch` gestartet (kein
 Trigger) und schreibt vorerst in die ungenutzte Zone `rrfs`, damit kein
@@ -165,19 +169,18 @@ gegenseitig die `runs/` weg - es ist also immer nur ein Modell live. Fuer den
 Produktivbetrieb eigene Zone + eigenes Secret.
 Horizont 30 h (31 Zeitstempel), Timeout 60 min, ~19.000 Dateien pro Run.
 
-`sync-rrfs.yml` war der Staging-Pfad: gleiche Pipeline, eigene Zone, damit
-RRFS getestet werden konnte, ohne den produktiven Index umzuschalten. Nach
-dem Cutover ist er redundant und sollte entfernt werden (auch auf `master`),
-sonst bleibt ein dispatchbarer Workflow uebrig, der in eine verwaiste Zone
-schreibt.
+`sync-rrfs.yml` ist der Staging-/Rueckfallpfad: gleiche Pipeline, eigene Zone,
+damit RRFS getestet oder bei einem HRRR-Ausfall gefahren werden kann, ohne den
+produktiven Index umzuschalten.
 
 ## Rollback
 
-Zurueck auf HRRR = `MODEL` in `sync.yml` auf `ncep_hrrr_conus_15min` setzen
-und neu bauen. Das geht nur, solange Open-Meteo HRRR noch vorhaelt. Nach dem
-ersten RRFS-Lauf liegen in der Zone `--keep-runs` Runs (Default 1), d. h. das
-Rollback-Fenster ueber die Zone selbst ist kurz; fuer den ersten Lauf nach der
-Umschaltung empfiehlt sich `--keep-runs 3`.
+Zurueck auf RRFS = `MODEL` in `sync.yml` auf `ncep_rrfs_conus_15min` setzen
+(oder `sync-rrfs.yml` nutzen) und neu bauen. Nach dem ersten HRRR-Lauf liegen
+in der Zone `--keep-runs` Runs (Default 1), d. h. das Rollback-Fenster ueber die
+Zone selbst ist kurz; fuer den ersten Lauf nach der Umschaltung empfiehlt sich
+`--keep-runs 3`. Sollte Open-Meteo HRRR abschalten, ist RRFS der direkte
+Ersatz (gleiches Gitter, gleiche Kacheln).
 
 ## Kachel-Format
 

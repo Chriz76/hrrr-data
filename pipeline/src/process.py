@@ -123,6 +123,24 @@ def _lcc_inverse(x, y):
     return HRRR_LCC.inverse(x, y)
 
 
+def rotate_to_true_north(u, v, lcc, lon_deg):
+    """Grid-relative u/v -> geografische Komponenten (True North).
+
+    Open-Meteo legt HRRR-u/v so ab, wie sie im GRIB stehen (uvRelativeToGrid=1):
+    Sie zeigen nach Gitternord, nicht nach wahrem Nord. Der Unterschied ist der
+    LCC-Konvergenzwinkel ``a = n * (lon - lon0)`` und haengt nur von der Laenge
+    ab - bei 97,5W ist er 0, zum Gitterrand bis ca. +-23 Grad.
+
+    ``lcc`` ist eine ``_LambertConformal``-Instanz (liefert ``n`` und ``lam0``),
+    ``lon_deg`` eine skalare oder vektorielle Laenge(n) in Grad. Verifiziert
+    gegen die Open-Meteo-API (Median-Abweichung 0,3 Grad nach der Drehung).
+    """
+    a = lcc.n * (np.radians(np.asarray(lon_deg, dtype=np.float64)) - lcc.lam0)
+    ca = np.cos(a)
+    sa = np.sin(a)
+    return u * ca + v * sa, -u * sa + v * ca
+
+
 # Ursprung (SW-Ecke) und effektive Rasterweite des nativen HRRR-Gitters
 _x_origin, _y_origin = _lcc_forward(HRRR_LAT_ORIGIN, HRRR_LON_ORIGIN)
 _x_ne, _y_ne = _lcc_forward(HRRR_LAT_NE, HRRR_LON_NE)
@@ -435,6 +453,9 @@ class HrrrWindProcessor:
     format_id = "hrrr-wind-int16-delta"
     run_key_format = "%Y%m%d_%H%M"
     step_type = "15min"
+    #: LCC fuer die Drehung grid-relativ -> True North. None = Quelle liefert
+    #: bereits geografische Komponenten (KNMI/NBM: speed/direction).
+    north_rotation = HRRR_LCC
 
     #: Reihenfolge und Beschriftung der Zeitmessungen pro Timestep
     _STEP_LABELS = (
@@ -605,6 +626,19 @@ class HrrrWindProcessor:
         u_reg[~valid] = np.nan
         v_reg[~valid] = np.nan
         return u_reg, v_reg
+
+    def _rotate_to_true_north(self, u, v):
+        """Dreht grid-relative Felder (HRRR u/v) auf wahres Nord.
+
+        Der Konvergenzwinkel haengt nur von der Laenge ab, deshalb genuegt ein
+        1D-Faktor je Spalte des regulaeren Gitters (2 Vektoren statt 2D-Matrix).
+        """
+        a = (self.north_rotation.n * (np.radians(self.src_lons) - self.north_rotation.lam0)).astype(
+            np.float32
+        )
+        ca = np.cos(a)[None, :]
+        sa = np.sin(a)[None, :]
+        return u * ca + v * sa, -u * sa + v * ca
 
     @staticmethod
     def _encode_field_pred(field, stats=None):
@@ -960,6 +994,9 @@ class HrrrWindProcessor:
         # --- B. Das native Gitter (LCC bzw. rotierte Lat/Lon) auf das reguläre
         # Lat/Lon-Zwischengitter resampeln (Open-Meteo-kompatibles Format)
         u_grid, v_grid = self._resample_to_regular_grid(u_raw, v_raw)
+        if layout == "u/v" and self.north_rotation is not None:
+            # HRRR-u/v sind grid-relativ; die Kacheln speichern wahres Nord.
+            u_grid, v_grid = self._rotate_to_true_north(u_grid, v_grid)
         _lap("resample")
 
         # --- C. Tiles (einzelne gzip-Dateien pro Kachel, Tileserver-Layout) ---
@@ -1019,6 +1056,8 @@ class KnmiWindProcessor(HrrrWindProcessor):
     format_id = "hrrr-wind-int16-delta"
     run_key_format = "%Y%m%d_%H"
     step_type = "hourly"
+    # Quellfeld ist speed/direction (True North) -> keine Drehung noetig.
+    north_rotation = None
 
     _forward = staticmethod(_rot_forward)
     _inverse = staticmethod(_rot_inverse)
@@ -1055,6 +1094,8 @@ class NbmWindProcessor(HrrrWindProcessor):
     step_type = "hourly"
     # Nur ein Default, per HORIZON_END_HOURS weiterhin ueberschreibbar.
     default_horizon_hours = 30
+    # Quellfeld ist speed/direction (True North) -> keine Drehung noetig.
+    north_rotation = None
 
     _forward = staticmethod(NBM_LCC.forward)
     _inverse = staticmethod(NBM_LCC.inverse)
