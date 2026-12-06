@@ -58,13 +58,12 @@ TILES_DIR_NAME = "tiles"
 #     +0 .. +HORIZON_END_HOURS     -> ausschliesslich ganze Stunden (HH)
 #
 # Ohne HORIZON_END_HOURS gilt der Default des Processors
-# (``default_horizon_hours``, sonst 18 h).
-HORIZON_15MIN_HOURS = int(os.environ.get("HORIZON_15MIN_HOURS", "6"))
+# (``default_horizon_hours``, sonst 18 h). Leere Strings zaehlen wie "nicht
+# gesetzt" - so kann der reusable Workflow die Variablen immer setzen.
+HORIZON_15MIN_HOURS = int(os.environ.get("HORIZON_15MIN_HOURS") or "6")
 HORIZON_END_HOURS = int(
-    os.environ.get(
-        "HORIZON_END_HOURS",
-        str(getattr(PROCESSOR_CLS, "default_horizon_hours", 18)),
-    )
+    os.environ.get("HORIZON_END_HOURS")
+    or str(getattr(PROCESSOR_CLS, "default_horizon_hours", 18))
 )
 
 
@@ -289,6 +288,8 @@ def run_hrrr_pipeline():
             .isoformat()
             .replace("+00:00", "Z"),
             "run": detected_current_time_key,
+            # Modellname fuer Betrieb/Client (Zone ist bei HRRR historisch benannt).
+            "model": MODEL_NAME,
             "available_timestamps": all_timestamps,
             "current_hour": current_hour,
             "step_type": PROCESSOR_CLS.step_type,

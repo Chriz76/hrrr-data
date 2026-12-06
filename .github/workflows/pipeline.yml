@@ -1,0 +1,142 @@
+name: Pipeline (reusable)
+
+# Reusable Workflow: enthaelt die komplette Pipeline-Logik (Download der .om ->
+# Resample -> Kacheln -> index.json -> Bunny Upload + atomarer Switch + Prune).
+#
+# Die Modell-Workflows (sync.yml, sync-rrfs.yml, sync-knmi.yml, sync-nbm.yml)
+# sind nur noch duenne Aufrufer: Modell, Zone, Secret und Parameter. Damit gibt
+# es genau eine Stelle fuer Aenderungen an der Pipeline.
+#
+# Aufruf:
+#   jobs:
+#     x:
+#       uses: ./.github/workflows/pipeline.yml
+#       with:
+#         run: ...
+#         model: ...
+#         zone: ...
+#       secrets:
+#         BUNNY_STORAGE_PASSWORD: ${{ secrets.<eigenes_secret> }}
+#
+# Der Secret-Name ist bei allen Aufrufern absichtlich gleich; welches
+# Bunny-Secret dahinterliegt, entscheidet der Aufrufer.
+
+on:
+  workflow_call:
+    inputs:
+      run:
+        description: 'Ziel-Run YYYY-MM-DDTHH:MM (UTC)'
+        required: true
+        type: string
+      model:
+        description: 'Open-Meteo-Modellname (MODEL fuer pipeline.py)'
+        required: true
+        type: string
+      zone:
+        description: 'Bunny Storage Zone (Ziel der Uploads)'
+        required: true
+        type: string
+      timeout_minutes:
+        description: 'Job-Timeout'
+        required: false
+        type: number
+        default: 90
+      horizon_15min_hours:
+        description: '15-Minuten-Horizont (leer = Default aus pipeline.py)'
+        required: false
+        type: string
+        default: ''
+      horizon_end_hours:
+        description: 'Gesamt-Horizont (leer = Processor-Default)'
+        required: false
+        type: string
+        default: ''
+      keep_runs:
+        description: 'Rollback-Fenster in Runs (upload_bunny.py --keep-runs)'
+        required: false
+        type: number
+        default: 1
+    secrets:
+      BUNNY_STORAGE_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    env:
+      BUNNY_ENDPOINT: https://storage.bunnycdn.com
+      BUNNY_STORAGE_ZONE: ${{ inputs.zone }}
+      MODEL: ${{ inputs.model }}
+      OUTPUT_DIR: ./t
+      # Leer = Default aus pipeline.py (Processor-Default bzw. 6 h).
+      HORIZON_15MIN_HOURS: ${{ inputs.horizon_15min_hours }}
+      HORIZON_END_HOURS: ${{ inputs.horizon_end_hours }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r pipeline/requirements.txt
+
+      - name: Run pipeline
+        id: pipeline
+        env:
+          TARGET_RUN: ${{ inputs.run }}
+        run: python pipeline/src/pipeline.py
+
+      - name: Output pruefen
+        run: |
+          set -euo pipefail
+          if [ ! -f "$OUTPUT_DIR/index.json" ]; then
+            echo "::error::$OUTPUT_DIR/index.json fehlt - die Pipeline hat nichts erzeugt"
+            exit 1
+          fi
+          echo "Tile-Sets: $(find "$OUTPUT_DIR/tiles" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+          echo "Dateien:   $(find "$OUTPUT_DIR" -type f | wc -l)"
+          echo "Volumen:   $(du -sh "$OUTPUT_DIR" | cut -f1)"
+
+      - name: Index pruefen
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          idx = json.load(open(os.path.join(os.environ["OUTPUT_DIR"], "index.json")))
+          print("run       :", idx["run"])
+          print("model     :", idx.get("model"))
+          print("step_type :", idx["step_type"])
+          print("format    :", idx["format"]["id"])
+          print("pyramid   :", idx["pyramid"])
+          print("bounds    :", {k: round(v, 4) for k, v in idx["bounds"].items()})
+          print("steps     :", len(idx["available_timestamps"]),
+                idx["available_timestamps"][0], "->", idx["available_timestamps"][-1])
+          PY
+
+      # Jeder Run landet unter runs/<run>/. Erst wenn der komplette Run oben
+      # ist, wird index.json im Root umgestellt (atomarer Switch); danach
+      # werden aeltere Runs geloescht (--keep-runs bleiben als Rollback).
+      - name: Upload nach Bunny Storage
+        env:
+          BUNNY_STORAGE_PASSWORD: ${{ secrets.BUNNY_STORAGE_PASSWORD }}
+          RUN_ID: ${{ steps.pipeline.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          : "${RUN_ID:?Run-ID fehlt - die Pipeline hat keine run_id ausgegeben}"
+          python pipeline/src/upload_bunny.py \
+            --dir "$OUTPUT_DIR" \
+            --run "$RUN_ID" \
+            --prune \
+            --keep-runs "${{ inputs.keep_runs }}"

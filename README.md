@@ -3,14 +3,13 @@
 Pipeline, die 10-m-Wind (Open-Meteo `.om`-Dateien) in vor-komprimierte
 Web-Mercator-Kacheln umrechnet und nach Bunny Storage hochlaedt.
 
-Das Modell ist per `MODEL` waehlbar. **Aktiv ist wieder HRRR**: Open-Meteo
-hatte HRRR zum Ende November 2026 abgekuendigt, liefert die 15-Minuten-Daten
-aber weiterhin (geprueft 02.12.2026). RRFS bleibt die Rueckfallebene:
+Das Modell ist per `MODEL` waehlbar. **HRRR und RRFS laufen parallel** als
+getrennte Deployments (eigene Storage-/Pull Zone pro Modell):
 
 | `MODEL` | Rolle | Horizont |
 |---|---|---|
-| `ncep_hrrr_conus_15min` (**aktiv**, gesetzt in `sync.yml`) | 15-min, gleiches CONUS-Gitter | +18 h (inkl. +0:00) |
-| `ncep_rrfs_conus_15min` | Nachfolger, Rueckfallebene (`sync-rrfs.yml`) | +18 h (erste Datei +0:15, **kein** +0:00) |
+| `ncep_hrrr_conus_15min` | Produktion 1 (`sync.yml`, Zone `gdsfgfsdgsfd`) | +18 h (inkl. +0:00) |
+| `ncep_rrfs_conus_15min` | Produktion 2 (`sync-rrfs.yml`, Zone `rrfs`) | +18 h (erste Datei +0:15, **kein** +0:00) |
 | `knmi_harmonie_arome_europe` | KNMI HARMONIE Europe, 5,5 km, stuendlich | bis +60 h verfuegbar; `sync-knmi.yml` liest +0...+28 h |
 | `ncep_nbm_conus` | NBM CONUS, 2,54 km, stuendlich | stuendlich bis +36 h, dann 3-stuendlich bis ~+260 h; `sync-nbm.yml` liest +0...+30 h |
 
@@ -64,7 +63,8 @@ RRFS erst nach ~2,5 h. Der Trigger (Cloudflare Worker) sucht deshalb ein
 ```
 pipeline/src/pipeline.py       .om herunterladen -> resampeln -> Tiles schreiben -> index.json
 pipeline/src/upload_bunny.py   Run nach runs/<run>/ hochladen -> index.json umschalten -> alte Runs loeschen
-.github/workflows/sync.yml     Startet beide Schritte in GitHub Actions
+.github/workflows/pipeline.yml Reusable Workflow mit allen Steps (Checkout, Python, run, Upload)
+.github/workflows/sync*.yml    Duenne Aufrufer: Modell, Zone, Secret, Timeout, Horizont
 ```
 
 Starten (manuell):
@@ -141,46 +141,54 @@ index.json                               Root: Timestamps, Format, Bounds, Cover
 komplette Run oben ist (atomarer Switch). Danach werden aeltere Runs geloescht
 (`--keep-runs`, Default 1).
 
-## Zone und Workflows
+## Zone und Workflows (Parallelbetrieb)
 
-Es gibt **eine** produktive Storage-Zone (`gdsfgfsdgsfd`, Pull Zone
-`hrrr.b-cdn.net`). `sync.yml` schreibt dorthin; der Zonen- und Hostname ist
-historisch und passt weiterhin, weil dort wieder HRRR-Daten liegen.
+Jedes live angebotene Modell hat eine **eigene** Storage- und Pull Zone. Das
+ist zwingend, weil Run-IDs modellunabhaengig sind (`YYYYMMDD_HHMM`) und
+`index.json` pro Zone eindeutig ist. `trigger.js` fragt die Modelle unabhaengig
+ab (Konfigurationsarray `MODELS`) und dispatcht je Modell seinen Workflow.
 
-| Workflow | Modell | Zone | Secret | Status |
-|---|---|---|---|---|
-| `sync.yml` | `ncep_hrrr_conus_15min` | `gdsfgfsdgsfd` | `BUNNY_STORAGE_PASSWORD` | **Produktion** |
-| `sync-knmi.yml` | `knmi_harmonie_arome_europe` | `rrfs` (Test) | `BUNNY_STORAGE_PASSWORD_RRFS` | manuell, Testbetrieb |
-| `sync-nbm.yml` | `ncep_nbm_conus` | `rrfs` (Test) | `BUNNY_STORAGE_PASSWORD_RRFS` | manuell, Testbetrieb |
-| `sync-rrfs.yml` | `ncep_rrfs_conus_15min` | `rrfs` | `BUNNY_STORAGE_PASSWORD_RRFS` | Staging/Rueckfallebene |
+| Workflow | Modell | Zone | Pull Zone | Secret | Status |
+|---|---|---|---|---|---|
+| `sync.yml` | `ncep_hrrr_conus_15min` | `gdsfgfsdgsfd` | `hrrr.b-cdn.net` | `BUNNY_STORAGE_PASSWORD` | **Produktion**, per Trigger |
+| `sync-rrfs.yml` | `ncep_rrfs_conus_15min` | `rrfs` | `rrfs.b-cdn.net` | `BUNNY_STORAGE_PASSWORD_RRFS` | **Produktion**, per Trigger |
+| `sync-knmi.yml` | `knmi_harmonie_arome_europe` | `test` | - | `BUNNY_STORAGE_PASSWORD_TEST` | manuell, Testbetrieb |
+| `sync-nbm.yml` | `ncep_nbm_conus` | `test` | - | `BUNNY_STORAGE_PASSWORD_TEST` | manuell, Testbetrieb |
 
-`sync-knmi.yml` wird **manuell** per `workflow_dispatch` gestartet (kein
-Trigger) und schreibt vorerst in die ungenutzte Zone `rrfs`, damit kein
-zusaetzliches Bunny-Setup noetig ist. Fuer den Produktivbetrieb nur
-`BUNNY_STORAGE_ZONE` und das Secret auf eine eigene KNMI-Zone umstellen.
-Die Run-IDs sind dort 11-stellig (`YYYYMMDD_HH`) - ein Trigger muss das
-gegenueber dem 13-stelligen `YYYYMMDD_HHMM` der 15-Minuten-Modelle
-unterscheiden.
+Die Zonen sind getrennt, damit `--prune` nie die Runs des anderen Modells
+loescht und ein Modellausfall das andere nicht blockiert. `index.json` enthaelt
+jetzt auch den Modellnamen (`model`), damit Betrieb und Client die Quelle
+zuordnen koennen.
 
-`sync-nbm.yml` laeuft ebenfalls nur manuell und schreibt vorerst in dieselbe
-Testzone `rrfs` (Secret der Zone: `BUNNY_STORAGE_PASSWORD_RRFS`). Achtung: KNMI
-und NBM teilen sich dort `index.json` im Root und raeumen sich mit `--prune`
-gegenseitig die `runs/` weg - es ist also immer nur ein Modell live. Fuer den
-Produktivbetrieb eigene Zone + eigenes Secret.
-Horizont 30 h (31 Zeitstempel), Timeout 60 min, ~19.000 Dateien pro Run.
+Die eigentliche Logik (Checkout, Python-Setup, Pipeline-Lauf, Index-Check,
+Upload + Prune) steht **einmal** in `pipeline.yml` (`on: workflow_call`). Die
+vier `sync*.yml` sind nur noch Aufrufer mit `model`, `zone`, Timeout, Horizont,
+`keep_runs` und der Zuordnung des Bunny-Secrets - der Secret-Name ist im
+Aufrufer immer `BUNNY_STORAGE_PASSWORD`, dahinter liegt per Workflow das
+richtige Secret. Aenderungen an den Steps gibt es damit nur an einer Stelle.
 
-`sync-rrfs.yml` ist der Staging-/Rueckfallpfad: gleiche Pipeline, eigene Zone,
-damit RRFS getestet oder bei einem HRRR-Ausfall gefahren werden kann, ohne den
-produktiven Index umzuschalten.
+**Frontend:** pro Modell die passende Pull Zone verwenden (`hrrr.b-cdn.net`
+bzw. `rrfs.b-cdn.net`); die Format-ID `hrrr-wind-int16-delta` ist bei allen
+Modellen identisch, es reicht also eine ID plus Host-/Modell-Auswahl.
 
-## Rollback
+`sync-knmi.yml` und `sync-nbm.yml` werden **manuell** per `workflow_dispatch`
+gestartet und schreiben in die gemeinsame Test-Zone `test` (nicht in eine
+Produktionszone). Achtung: KNMI und NBM teilen sich dort `index.json` und
+raeumen sich mit `--prune` gegenseitig die `runs/` weg - es ist also immer nur
+ein Modell live. Die Run-IDs sind dort 11-stellig (`YYYYMMDD_HH`).
 
-Zurueck auf RRFS = `MODEL` in `sync.yml` auf `ncep_rrfs_conus_15min` setzen
-(oder `sync-rrfs.yml` nutzen) und neu bauen. Nach dem ersten HRRR-Lauf liegen
-in der Zone `--keep-runs` Runs (Default 1), d. h. das Rollback-Fenster ueber die
-Zone selbst ist kurz; fuer den ersten Lauf nach der Umschaltung empfiehlt sich
-`--keep-runs 3`. Sollte Open-Meteo HRRR abschalten, ist RRFS der direkte
-Ersatz (gleiches Gitter, gleiche Kacheln).
+Neues Modell parallel anbieten: eigenen Workflow + eigene Zone/Secret/Pull Zone
+anlegen und einen Eintrag in `MODELS` (`trigger.js`) ergaenzen.
+
+## Rollback / Modellausfall
+
+Beide Modelle laufen parallel in eigenen Zonen - ein Ausfall von HRRR betrifft
+RRFS nicht. Faellt ein Modell weg, stellt der Trigger fuer dieses Modell ein und
+loggt das; das andere laeuft weiter. Ein manueller Rollback ist nur noetig, wenn
+ein Modell dauerhaft ersetzt werden soll: dann `MODEL` im jeweiligen Workflow
+umstellen (gleiches Gitter, gleiche Kacheln). Innerhalb einer Zone gilt
+`--keep-runs` (Default 1), d. h. das Rollback-Fenster ueber die Zone selbst ist
+kurz; fuer den ersten Lauf nach einer Umschaltung empfiehlt sich `--keep-runs 3`.
 
 ## Kachel-Format
 
