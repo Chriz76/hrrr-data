@@ -1,13 +1,51 @@
+// Live-Modelle: jedes Modell hat eine eigene Storage-/Pull-Zone, damit beide
+// parallel und unabhaengig voneinander veroeffentlicht werden koennen. Die
+// Run-IDs sind modellunabhaengig (YYYYMMDD_HHMM) und wuerden sich in einer
+// gemeinsamen Zone/pull Zone gegenseitig ueberschreiben.
+const MODELS = [
+  {
+    key: "hrrr",
+    label: "HRRR",
+    model: "ncep_hrrr_conus_15min",
+    workflow: "sync.yml",
+    pullZoneBase: "https://hrrr.b-cdn.net",
+    hoursToCheck: 4,          // Lag ~1,5 h
+    forecastOffsetHours: 18,  // letzte Datei des Runs = +18 h
+  },
+  {
+    key: "rrfs",
+    label: "RRFS",
+    model: "ncep_rrfs_conus_15min",
+    workflow: "sync-rrfs.yml",
+    pullZoneBase: "https://rrfs.b-cdn.net",
+    hoursToCheck: 6,          // Lag ~2,5 h
+    forecastOffsetHours: 18,  // letzte Datei des Runs = +18 h
+  },
+];
+
 export default {
   async scheduled(event, env, ctx) {
+    // Sequenziell und mit eigenem try/catch: ein Fehler bei einem Modell darf
+    // den Upload des anderen Modells nicht verhindern.
+    for (const cfg of MODELS) {
+      try {
+        await runModel(cfg, env);
+      } catch (err) {
+        console.error(`❌ ${cfg.label}: ${err}`);
+      }
+    }
+  }
+};
+
+async function runModel(cfg, env) {
     const owner = "Chriz76";
     const repo = "hrrr-data";
     const pipelineBranch = "tiles";
-    const workflowFileName = "sync.yml";
+    const workflowFileName = cfg.workflow;
 
-    // Pull Zone der Bunny-Storage-Zone: index.json im Root zeigt auf den
+    // Pull Zone der jeweiligen Storage-Zone: index.json im Root zeigt auf den
     // aktuell live stehenden Run (runs/<run>/...).
-    const pullZoneBase = "https://hrrr.b-cdn.net";
+    const pullZoneBase = cfg.pullZoneBase;
 
     const githubHeaders = {
       "Accept": "application/vnd.github+json",
@@ -16,15 +54,10 @@ export default {
       "User-Agent": "Cloudflare-Worker"
     };
 
-    // Open-Meteo S3 Konfiguration.
-    // Modell ist HRRR (15-min, 18 h Horizont). Achtung: HRRR sollte Ende
-    // November 2026 abgeschaltet werden, Open-Meteo liefert aber noch
-    // (verifiziert 02.12.2026). Ein Bucket erscheint stuendlich und ist ~1,5 h
-    // nach Run-Start vollstaendig. Die Analyse +0:00 ist vorhanden, letzte
-    // Datei ist +18:00.
-    const modelName = "ncep_hrrr_conus_15min";
-    const hoursToCheck = 6; // Suchfenster in Stunden (Lag ~1,5 h)
-    const forecastOffsetHours = 18; // letzte Datei des Runs = +18 h (HORIZON_END_HOURS)
+    // Open-Meteo S3: Modell und Suchfenster kommen aus der Konfiguration oben.
+    const modelName = cfg.model;
+    const hoursToCheck = cfg.hoursToCheck;
+    const forecastOffsetHours = cfg.forecastOffsetHours;
 
     // SCHRITT 1: Prüfen, ob die Pipeline bereits läuft oder wartet.
     // cancel-in-progress ist im Workflow false -> auch queued Runs blockieren.
@@ -42,7 +75,7 @@ export default {
       }
     }
 
-    // SCHRITT 2: Neuesten VOLLSTAENDIGEN HRRR-Run (Open-Meteo S3) ermitteln
+    // SCHRITT 2: Neuesten VOLLSTAENDIGEN Run des Modells (Open-Meteo S3) ermitteln
     // Auf die volle Stunde abrunden: die S3-Buckets sind stündlich (HH00Z).
     const utcNow = new Date(Math.floor(Date.now() / 3600000) * 3600000);
     let targetTime = null;
@@ -74,13 +107,13 @@ export default {
       if (headResp.status === 200) {
         targetTime = checkTime;
         targetRunString = folderStr;
-        console.log(`🎯 Neuer vollstaendiger HRRR-Run (inkl. ${isoFile}) gefunden: ${targetRunString}Z`);
+        console.log(`🎯 Neuer vollstaendiger ${cfg.label}-Run (inkl. ${isoFile}) gefunden: ${targetRunString}Z`);
         break;
       }
     }
 
     if (!targetTime) {
-      console.log("❌ Kein vollstaendiger HRRR-Datensatz im Abfragefenster gefunden.");
+      console.log(`❌ Kein vollstaendiger ${cfg.label}-Datensatz im Abfragefenster gefunden.`);
       return;
     }
 
@@ -137,10 +170,9 @@ export default {
     });
 
     if (dispatchResponse.ok) {
-      console.log("✅ GitHub Action erfolgreich gestartet.");
+      console.log(`✅ ${cfg.label}: GitHub Action erfolgreich gestartet.`);
     } else {
       const errorText = await dispatchResponse.text();
-      console.error(`❌ GitHub API Fehler (${dispatchResponse.status}):`, errorText);
-    }   
-  }
-};
+      console.error(`❌ ${cfg.label}: GitHub API Fehler (${dispatchResponse.status}):`, errorText);
+    }
+}
