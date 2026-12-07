@@ -59,20 +59,20 @@ async function runModel(cfg, env) {
     const hoursToCheck = cfg.hoursToCheck;
     const forecastOffsetHours = cfg.forecastOffsetHours;
 
-    // SCHRITT 1: Prüfen, ob die Pipeline bereits läuft oder wartet.
-    // cancel-in-progress ist im Workflow false -> auch queued Runs blockieren.
-    for (const status of ["in_progress", "queued"]) {
-      const workflowUrl = `https://api.github.com/repos/${owner}/${repo}/actions/workflows/${workflowFileName}/runs?status=${status}&branch=${pipelineBranch}`;
-      const workflowCheck = await fetch(workflowUrl, { headers: githubHeaders });
-      if (!workflowCheck.ok) {
-        console.log(`⚠️ Workflow-Status '${status}' nicht abrufbar (${workflowCheck.status}). Abbruch.`);
-        return;
-      }
-      const runData = await workflowCheck.json();
-      if (runData.total_count > 0) {
-        console.log(`Pipeline läuft bereits (${status}). Dieser Durchlauf wird übersprungen.`);
-        return;
-      }
+    // SCHRITT 1: Läuft die Pipeline für dieses Modell gerade?
+    // Nur in_progress blockiert. Ein noch nicht gestarteter ("queued") Run wird
+    // durch den neuen Dispatch ersetzt (pro Concurrency-Group bleibt nur ein
+    // pending Run) - ein verwaister queued Run blockiert das Modell also nicht.
+    const workflowUrl = `https://api.github.com/repos/${owner}/${repo}/actions/workflows/${workflowFileName}/runs?status=in_progress&branch=${pipelineBranch}`;
+    const workflowCheck = await fetch(workflowUrl, { headers: githubHeaders });
+    if (!workflowCheck.ok) {
+      console.log(`⚠️ Workflow-Status nicht abrufbar (${workflowCheck.status}). Abbruch.`);
+      return;
+    }
+    const runData = await workflowCheck.json();
+    if (runData.total_count > 0) {
+      console.log("Pipeline läuft bereits. Dieser Durchlauf wird übersprungen.");
+      return;
     }
 
     // SCHRITT 2: Neuesten VOLLSTAENDIGEN Run des Modells (Open-Meteo S3) ermitteln
