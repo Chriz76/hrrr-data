@@ -22,12 +22,11 @@ name: Run NBM Pipeline & Upload to Bunny Storage
 #       *.json -> Cache-Control: no-store
 #       CORS: Access-Control-Allow-Origin: *
 #
-# TESTBETRIEB: schreibt in die gemeinsame Test-Zone "test", NICHT in die
-# RRFS-Produktionszone "rrfs" (sonst wuerde ein manueller NBM-Lauf den
-# Live-Index von RRFS umschalten). ACHTUNG: KNMI schreibt ebenfalls nach
-# "test". Beide Modelle setzen index.json im Root um und raeumen alte runs/
-# mit --prune ab - wer zuletzt laeuft, ist live. Fuer den Produktivbetrieb nur
-# BUNNY_STORAGE_ZONE und das Secret auf eine eigene NBM-Zone umstellen.
+# TESTBETRIEB: schreibt in die Test-Zone "test", NICHT in eine
+# Produktionszone (sonst wuerde ein manueller NBM-Lauf den Live-Index des
+# jeweiligen Modells umschalten). Fuer den Produktivbetrieb with.zone und das
+# Secret auf eine eigene NBM-Zone umstellen (wie sync-knmi.yml mit
+# "knmi-europe"). Run-IDs sind 11-stellig (YYYYMMDD_HH).
 #
 # Layout in der Zone (identisch zu sync.yml / sync-knmi.yml):
 #   runs/<run>/tiles/<ts>/<z>/<x>/<y>.bin   vor-komprimiert (gzip)

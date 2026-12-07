@@ -152,7 +152,7 @@ ab (Konfigurationsarray `MODELS`) und dispatcht je Modell seinen Workflow.
 |---|---|---|---|---|---|
 | `sync.yml` | `ncep_hrrr_conus_15min` | `gdsfgfsdgsfd` | `hrrr.b-cdn.net` | `BUNNY_STORAGE_PASSWORD` | **Produktion**, per Trigger |
 | `sync-rrfs.yml` | `ncep_rrfs_conus_15min` | `rrfs` | `rrfs.b-cdn.net` | `BUNNY_STORAGE_PASSWORD_RRFS` | **Produktion**, per Trigger |
-| `sync-knmi.yml` | `knmi_harmonie_arome_europe` | `test` | - | `BUNNY_STORAGE_PASSWORD_TEST` | manuell, Testbetrieb |
+| `sync-knmi.yml` | `knmi_harmonie_arome_europe` | `knmi-europe` | `BUNNY_STORAGE_PASSWORD_KNMI_EUROPE` | manuell, eigene Zone |
 | `sync-nbm.yml` | `ncep_nbm_conus` | `test` | - | `BUNNY_STORAGE_PASSWORD_TEST` | manuell, Testbetrieb |
 
 Die Zonen sind getrennt, damit `--prune` nie die Runs des anderen Modells
@@ -171,11 +171,12 @@ richtige Secret. Aenderungen an den Steps gibt es damit nur an einer Stelle.
 bzw. `rrfs.b-cdn.net`); die Format-ID `hrrr-wind-int16-delta` ist bei allen
 Modellen identisch, es reicht also eine ID plus Host-/Modell-Auswahl.
 
-`sync-knmi.yml` und `sync-nbm.yml` werden **manuell** per `workflow_dispatch`
-gestartet und schreiben in die gemeinsame Test-Zone `test` (nicht in eine
-Produktionszone). Achtung: KNMI und NBM teilen sich dort `index.json` und
-raeumen sich mit `--prune` gegenseitig die `runs/` weg - es ist also immer nur
-ein Modell live. Die Run-IDs sind dort 11-stellig (`YYYYMMDD_HH`).
+`sync-knmi.yml` schreibt in die eigene Zone `knmi-europe`
+(`https://storage.bunnycdn.com/knmi-europe`, Secret
+`BUNNY_STORAGE_PASSWORD_KNMI_EUROPE`). `sync-nbm.yml` schreibt weiterhin in die
+Test-Zone `test` (Secret `BUNNY_STORAGE_PASSWORD_TEST`). Beide werden
+**manuell** per `workflow_dispatch` gestartet; die Run-IDs sind 11-stellig
+(`YYYYMMDD_HH`).
 
 Neues Modell parallel anbieten: eigenen Workflow + eigene Zone/Secret/Pull Zone
 anlegen und einen Eintrag in `MODELS` (`trigger.js`) ergaenzen.

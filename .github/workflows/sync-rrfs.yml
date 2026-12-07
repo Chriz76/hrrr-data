@@ -15,7 +15,7 @@ name: Run RRFS Pipeline & Upload to Bunny Storage
 #                                            Coverage, tiles_url)
 #
 # Benoetigt:
-#   Variable  BUNNY_STORAGE_ZONE = rrfs (siehe unten)
+#   Zone      rrfs (wird als with.zone an pipeline.yml uebergeben)
 #   Secret    BUNNY_STORAGE_PASSWORD_RRFS   (Access-Key der Zone "rrfs")
 #   Pull Zone "rrfs" (Hostname in trigger.js: MODELS[].pullZoneBase)
 #

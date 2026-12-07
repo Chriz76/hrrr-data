@@ -4,10 +4,15 @@ name: Run KNMI HARMONIE Pipeline & Upload to Bunny Storage
 #   5,5 km, stuendliche Runs, +0 ... +60 h.
 # Diese Pipeline liest die ersten 28 h (+0 ... +28, 29 Zeitstempel).
 #
-# TESTBETRIEB: schreibt in die gemeinsame Test-Zone "test" (nicht in die
-# RRFS-Produktionszone "rrfs"), damit ein manueller Lauf den Live-Index von
-# RRFS nicht umschaltet oder dessen Runs wegprunt. Fuer den Produktivbetrieb
-# nur BUNNY_STORAGE_ZONE und das Secret auf eine eigene KNMI-Zone umstellen.
+# EIGENE ZONE: schreibt nach "knmi-europe" (Storage-API
+# https://storage.bunnycdn.com/knmi-europe), getrennt von hrrr/rrfs/test.
+# Damit kann ein KNMI-Lauf keinen anderen Live-Index umschalten oder fremde
+# Runs wegprunen.
+#
+# Benoetigt:
+#   Zone      knmi-europe (with.zone)
+#   Secret    BUNNY_STORAGE_PASSWORD_KNMI_EUROPE
+#   optional  Pull Zone fuer den Client (Hostname dann im Frontend/Trigger)
 #
 # Kein Trigger: Start manuell per workflow_dispatch.
 #   run = YYYY-MM-DDTHH:MM (UTC), z.B. 2026-11-21T06:00
@@ -39,9 +44,9 @@ jobs:
     with:
       run: ${{ inputs.run }}
       model: knmi_harmonie_arome_europe
-      zone: test
+      zone: knmi-europe
       timeout_minutes: 45
       horizon_end_hours: "28"   # 29 stuendliche Zeitstempel (+0 ... +28)
       keep_runs: 2
     secrets:
-      BUNNY_STORAGE_PASSWORD: ${{ secrets.BUNNY_STORAGE_PASSWORD_TEST }}
+      BUNNY_STORAGE_PASSWORD: ${{ secrets.BUNNY_STORAGE_PASSWORD_KNMI_EUROPE }}
